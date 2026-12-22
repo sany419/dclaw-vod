@@ -1,0 +1,19 @@
+# 数据与运行时产物（绝不入库：数据库里有你的采集源、直播源和播放记录）
+data/
+downloads/
+library/
+
+# 依赖
+node_modules/
+
+# 个人环境部署脚本（含 NAS 私有路径）
+scripts/
+recat.mjs
+admin-ui/
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/

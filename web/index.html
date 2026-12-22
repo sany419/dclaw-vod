@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>影库</title>
+<link rel="stylesheet" href="/app.css?v=20261222a">
+</head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar" id="sidebar">
+    <a class="side-logo" href="#/" title="回到首页"><span class="mark">▶</span><span class="wm">影库</span></a>
+    <div class="side-sec">发 现</div>
+    <nav class="side-nav" id="sideNav">
+      <a href="#/rank" title="榜单"><i class="ib-em">🏆</i><i class="ib-ch">榜单</i></a>
+      <a href="#/live" title="直播"><i class="ib-em">📺</i><i class="ib-ch">直播</i></a>
+      <a href="#/fav" title="收藏"><i class="ib-em">★</i><i class="ib-ch">收藏</i></a>
+      <a href="#/history" title="观看记录"><i class="ib-em">🕘</i><i class="ib-ch">记录</i></a>
+    </nav>
+    <div class="side-sec">分 类</div>
+    <nav class="side-nav" id="navCats"></nav>
+  </aside>
+  <div class="main-col">
+    <header class="topbar">
+      <div class="tb-inner">
+        <div class="tb-title"><b id="siteName">影库</b></div>
+        <form class="search wide" id="searchForm">
+          <input id="searchInput" type="search" placeholder="搜索影片 / 演员" autocomplete="off">
+          <button type="submit" aria-label="搜索">⌕</button>
+        </form>
+        <a class="tb-admin" href="/admin/" target="_blank" rel="noopener" title="进入后台管理">后台</a>
+        <div class="theme-wrap" id="themeWrap">
+          <button class="theme-btn" id="accentBtn" title="切换配色主题">◐</button>
+          <button class="theme-btn" id="themeBtn" title="切换白天 / 夜晚">☀</button>
+          <div class="accent-pop" id="accentPop">
+            <b>配色主题</b>
+            <div class="swatches" id="swatches"></div>
+          </div>
+        </div>
+      </div>
+    </header>
+    <main id="app" class="container"></main>
+    <footer class="footer">私有影库 · 内容由采集源提供</footer>
+  </div>
+</div>
+<!-- 前台脚本按依赖顺序加载：共享同一个全局作用域（classic script，非 module）。
+     拆成 5 个文件只为可维护性，行为与原来单文件 IIFE 完全一致。 -->
+<script src="/app.core.js?v=20261222a"></script>
+<script src="/app.list.js?v=20261222a"></script>
+<script src="/app.player.js?v=20261222a"></script>
+<script src="/app.live.js?v=20261222a"></script>
+<script src="/app.boot.js?v=20261222a"></script>
+</body>
+</html>
