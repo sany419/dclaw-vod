@@ -28,6 +28,51 @@ const PUBLIC_PREFIX = '/api/play?url=';
 /** 单次分片处理上限：正常分片 1~3MB，超过这个量级基本是源站返错页 */
 const SEG_MAX_BYTES = Number(process.env.PLAY_SEG_MAX || 16 * 1024 * 1024);
 
+/*
+ * 上游连接复用：默认 Agent 不保活，每个分片都要重新 TCP（https 还要 TLS）握手。
+ * 高峰期上游本来就慢，握手往返会叠加到每个分片上；保活后同一源站的分片共用连接。
+ */
+const HTTP_AGENT = new http.Agent({ keepAlive: true, keepAliveMsecs: 30000, maxSockets: 64 });
+const HTTPS_AGENT = new https.Agent({ keepAlive: true, keepAliveMsecs: 30000, maxSockets: 64 });
+
+/*
+ * 已处理分片缓存（解密/剥伪装头后的明文 TS）：同一分片被拖进度回看、多人同看一集、
+ * 或播放器重试时直接命中，不再回源。只缓存处理结果确认为 TS 的分片，普通流式
+ * 透传分片不进缓存（避免整包缓冲拖慢首帧）。容量与 TTL 可用环境变量调整，
+ * PLAY_SEG_CACHE_MB=0 可关闭。
+ */
+const SEG_CACHE_MAX_BYTES = Number(process.env.PLAY_SEG_CACHE_MB ?? 128) * 1024 * 1024;
+const SEG_CACHE_TTL_MS = Number(process.env.PLAY_SEG_CACHE_TTL_MS || 10 * 60 * 1000);
+const SEG_CACHE = new Map(); // key -> { buf, at }
+let segCacheBytes = 0;
+
+function segCacheGet(key) {
+  if (!SEG_CACHE_MAX_BYTES) return null;
+  const hit = SEG_CACHE.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > SEG_CACHE_TTL_MS) {
+    SEG_CACHE.delete(key);
+    segCacheBytes -= hit.buf.length;
+    return null;
+  }
+  SEG_CACHE.delete(key); // LRU：命中后移到队尾
+  SEG_CACHE.set(key, hit);
+  return hit.buf;
+}
+
+function segCacheSet(key, buf) {
+  if (!SEG_CACHE_MAX_BYTES || buf.length > SEG_CACHE_MAX_BYTES) return;
+  const old = SEG_CACHE.get(key);
+  if (old) segCacheBytes -= old.buf.length;
+  SEG_CACHE.set(key, { buf, at: Date.now() });
+  segCacheBytes += buf.length;
+  while (segCacheBytes > SEG_CACHE_MAX_BYTES && SEG_CACHE.size > 1) {
+    const [oldestKey, oldest] = SEG_CACHE.entries().next().value;
+    SEG_CACHE.delete(oldestKey);
+    segCacheBytes -= oldest.buf.length;
+  }
+}
+
 function proxyUrl(abs) {
   // 签名跟着地址走：MediaPlayer 不会替我们带 Authorization 头，
   // 外网门禁只能靠这个 query 参数认人（详见 lib/playsig.js）
@@ -51,6 +96,7 @@ function fetchUpstream(u, extraHeaders = {}) {
         method: 'GET',
         headers,
         timeout: Number(process.env.PLAY_TIMEOUT_MS || 15000),
+        agent: u.protocol === 'https:' ? HTTPS_AGENT : HTTP_AGENT,
         insecureHTTPParser: true,
       },
       (res) => resolve(res),
@@ -282,6 +328,18 @@ export default async function playRoutes(app) {
     const plainFile = /\.(mp4|m4v|mkv|mov|flv|webm)(\?|$)/i.test(u.pathname);
     if (range && !hasKey && plainFile) extra.Range = range;
 
+    const segCacheKey = hasKey ? `${raw}\u0000${keyB64}\u0000${ivHex}` : raw;
+    if (!plainFile && !/\.m3u8(\?|$)/i.test(u.pathname)) {
+      const hit = segCacheGet(segCacheKey);
+      if (hit) {
+        return reply
+          .header('content-type', 'video/mp2t')
+          .header('content-length', hit.length)
+          .header('cache-control', 'no-store')
+          .send(hit);
+      }
+    }
+
     let res;
     try {
       res = await fetchUpstreamRetry(u, extra);
@@ -356,14 +414,15 @@ export default async function playRoutes(app) {
         // AES-CBC 密文不完整时解密会产出乱码尾包（且常恰好 16 字节对齐，解密不报错却不是
         // 合法 TS），喂给播放器就在每个分片交界砸出爆音。这里做「重试 + 完整性校验」，
         // 实在拿不全就干净回 502 让 hls.js 自行恢复，而不是喂垃圾引发爆音。
-        abortUpstream(); // 外层那个 segment 响应不再需要，先掐掉腾连接
+        // 复用外层已拉到的响应作第一次尝试：此前这里先掐掉它再重新拉一遍，
+        // 等于每个加密分片回源两次，高峰期白白翻倍上游请求、更容易触发限流。
         let plain = null;
         let errMsg = '分片处理失败';
         for (let attempt = 0; attempt < 3 && !plain; attempt++) {
           if (attempt > 0) await new Promise((r) => setTimeout(r, 350 * attempt));
           let segRes, segBuf;
           try {
-            segRes = await fetchUpstream(u, extra);
+            segRes = attempt === 0 ? res : await fetchUpstream(u, extra);
           } catch (e) {
             errMsg = '上游拉取失败：' + e.message;
             continue;
@@ -428,6 +487,7 @@ export default async function playRoutes(app) {
           .header('cache-control', 'no-store')
           .send(buf);
       }
+      if (looksTs) segCacheSet(segCacheKey, out);
       return reply
         .header('content-type', 'video/mp2t')
         .header('content-length', out.length)
