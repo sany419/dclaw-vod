@@ -38,6 +38,51 @@ const dead = new Map();
 const deadUrls = new Set();
 const DEAD_TTL = 30 * 60 * 1000;
 
+/*
+ * 海报缓存容量上限（默认 2GB，POSTER_CACHE_MAX_MB 可调，0 = 不限）：
+ * 此前缓存只增不减，图床海报越囤越多，迟早把 NAS 磁盘塞满。
+ * 超限时按 mtime 从旧到新删到上限的 90%，给新海报留出空间。
+ * 清理在后台异步跑（启动后 + 每新增约 200 张触发一次），不阻塞图片请求。
+ */
+const CACHE_MAX_BYTES = Number(process.env.POSTER_CACHE_MAX_MB ?? 2048) * 1024 * 1024;
+let writesSincePrune = 0;
+let pruning = false;
+async function prunePosterCache(log) {
+  if (!CACHE_MAX_BYTES || pruning) return;
+  pruning = true;
+  try {
+    const names = await fs.promises.readdir(CACHE_DIR);
+    const files = [];
+    let total = 0;
+    for (const name of names) {
+      if (name.endsWith('.tmp')) continue;
+      try {
+        const st = await fs.promises.stat(path.join(CACHE_DIR, name));
+        if (st.isFile()) { files.push({ name, size: st.size, mtime: st.mtimeMs }); total += st.size; }
+      } catch { /* ignore */ }
+    }
+    if (total <= CACHE_MAX_BYTES) return;
+    files.sort((a, b) => a.mtime - b.mtime);
+    const target = CACHE_MAX_BYTES * 0.9;
+    let removed = 0;
+    for (const f of files) {
+      if (total <= target) break;
+      try {
+        await fs.promises.unlink(path.join(CACHE_DIR, f.name));
+        total -= f.size;
+        removed++;
+      } catch { /* ignore */ }
+    }
+    log?.info?.(`海报缓存超限清理：删除 ${removed} 张最旧海报，剩余约 ${Math.round(total / 1048576)}MB`);
+  } catch {
+    /* 清理失败不影响正常伺服 */
+  } finally {
+    pruning = false;
+  }
+}
+// 启动后先查一次（老缓存可能已经超限）
+setTimeout(() => prunePosterCache(console), 60 * 1000).unref();
+
 const PLACEHOLDER = Buffer.from(
   `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="420" viewBox="0 0 300 420">
      <rect width="300" height="420" fill="#22232b"/>
@@ -173,6 +218,10 @@ async function ensure(urlStr) {
         const tmp = final + '.' + process.pid + '.tmp';
         fs.writeFileSync(tmp, buf);
         fs.renameSync(tmp, final);
+        if (++writesSincePrune >= 200) {
+          writesSincePrune = 0;
+          prunePosterCache(console).catch(() => {});
+        }
         deadUrls.delete(urlStr);
         return final;
       })
@@ -297,6 +346,6 @@ export default async function imgRoutes(app) {
     } catch {
       /* ignore */
     }
-    return { ok: true, data: { files, bytes, dir: CACHE_DIR, dead: dead.size } };
+    return { ok: true, data: { files, bytes, maxBytes: CACHE_MAX_BYTES, dir: CACHE_DIR, dead: dead.size } };
   });
 }

@@ -2,7 +2,9 @@
 import { localIso } from './lib/timezone.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual, createHash } from 'node:crypto';
+import { promisify } from 'node:util';
+import { Readable } from 'node:stream';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import staticPlugin from '@fastify/static';
@@ -35,6 +37,8 @@ import appVersionRoutes from './routes/appversion.js';
 import { startScheduler } from './scheduler.js';
 import { verifyPlaySig } from './lib/playsig.js';
 import { isLibraryPlayUrl } from './lib/playallow.js';
+import { enableFetchKeepAlive } from './lib/keepalive.js';
+import { checkRateLimit } from './lib/ratelimit.js';
 
 /** 从原始 URL 里取一个 query 参数（onRequest 阶段 request.query 还没解析好，自己来） */
 function urlParam(url, name) {
@@ -73,6 +77,22 @@ export async function buildApp() {
 
   await app.register(cookie, { secret: app.sessionSecret });
   await app.register(multipart, { limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
+
+  // 全局 fetch 连接保活：采集/海报/豆瓣等回源共用连接池，不再每请求重新握手
+  enableFetchKeepAlive(app.log);
+
+  // IP 限流：搜索/播放代理/海报/后台登录防刷（局域网豁免前三者，阈值见 lib/ratelimit.js）
+  app.addHook('onRequest', async (request, reply) => {
+    const path = request.url.split('?')[0];
+    const ip = request.raw.socket?.remoteAddress || request.ip || '';
+    const limited = checkRateLimit(path, ip, isLanAddress(ip));
+    if (limited) {
+      return reply
+        .code(429)
+        .header('retry-after', String(limited.retryAfterSec))
+        .send({ ok: false, error: '请求太频繁，请稍后再试', code: 'RATE_LIMITED' });
+    }
+  });
 
   // 统一错误处理
   app.setErrorHandler((err, request, reply) => {
@@ -198,7 +218,43 @@ export async function buildApp() {
   // 文本资源 gzip/brotli 压缩：仅压缩 text/html、js、css、json、svg 等文本类响应，
   // 绝不压缩视频流与二进制图片（/api/play、/api/live、/api/img、/api/download、uploads/ 显式跳过），
   // 既降低首屏与接口传输体积，又不会拖慢或破坏播放。优先 brotli，其次 gzip。
+  //
+  // 异步压缩 + 结果缓存：此前用 brotliCompressSync 在事件循环里同步压缩，
+  // 高峰期多人同时请求会互相排队（连带播放代理一起抖）。现在改异步（libuv 线程池），
+  // 且相同内容只压一次——静态 JS/CSS 每次刷新直接命中缓存，等于伺服时预压缩。
+  // 这也替代了单独的前端构建压缩步骤：不改 web/ 结构、无构建产物漂移风险，
+  // 回退只需 COMPRESS_CACHE_MB=0 关缓存（仍是异步压缩）。
   const COMPRESSIBLE = /^(text\/html|text\/css|application\/(javascript|json|xml)|image\/svg\+xml|application\/manifest\+json)/i;
+  const brotliAsync = promisify(zlib.brotliCompress);
+  const gzipAsync = promisify(zlib.gzip);
+  const COMP_CACHE_MAX = Number(process.env.COMPRESS_CACHE_MB ?? 32) * 1024 * 1024;
+  const compCache = new Map(); // sha1+enc -> Buffer
+  let compCacheBytes = 0;
+  async function compressCached(buf, enc) {
+    let key = null;
+    if (COMP_CACHE_MAX > 0) {
+      key = enc + ':' + createHash('sha1').update(buf).digest('hex');
+      const hit = compCache.get(key);
+      if (hit) {
+        compCache.delete(key);
+        compCache.set(key, hit); // LRU
+        return hit;
+      }
+    }
+    const out = enc === 'br'
+      ? await brotliAsync(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } })
+      : await gzipAsync(buf, { level: 6 });
+    if (key && out.length < COMP_CACHE_MAX) {
+      compCache.set(key, out);
+      compCacheBytes += out.length;
+      while (compCacheBytes > COMP_CACHE_MAX && compCache.size > 1) {
+        const [oldKey, oldBuf] = compCache.entries().next().value;
+        compCache.delete(oldKey);
+        compCacheBytes -= oldBuf.length;
+      }
+    }
+    return out;
+  }
   app.addHook('onSend', async (request, reply, payload) => {
     // 已经被压缩过（或 Fastify 内置）则跳过
     if (reply.getHeader('content-encoding')) return payload;
@@ -209,8 +265,36 @@ export async function buildApp() {
     const accept = String(request.headers['accept-encoding'] || '');
     const enc = accept.includes('br') ? 'br' : accept.includes('gzip') ? 'gzip' : null;
     if (!enc) return payload;
-    // 流式响应：先设置编码头再管道压缩
+    // 流式响应：静态文件（非 /api/）先收集（上限 4MB）再走缓存压缩，刷新直接命中；
+    // API 流式响应保持管道压缩；超上限的静态流重组后管道压缩，不整包占内存。
     if (payload && typeof payload.pipe === 'function') {
+      if (!url.startsWith('/api/')) {
+        const chunks = [];
+        let bytes = 0;
+        let overflow = false;
+        for await (const chunk of payload) {
+          bytes += chunk.length;
+          if (bytes > 4 * 1024 * 1024) { overflow = true; chunks.push(chunk); break; }
+          chunks.push(chunk);
+        }
+        if (!overflow) {
+          const buf = Buffer.concat(chunks);
+          if (buf.length < 1024) return buf; // 太小不压缩，也不带 content-encoding
+          const out = await compressCached(buf, enc);
+          reply.header('content-encoding', enc);
+          reply.header('content-length', out.length);
+          reply.header('vary', 'accept-encoding');
+          return out;
+        }
+        // 超上限：把已读部分与剩余流拼回去，管道压缩
+        const rest = payload;
+        const head = chunks;
+        async function* gen() {
+          for (const c of head) yield c;
+          for await (const c of rest) yield c;
+        }
+        payload = Readable.from(gen());
+      }
       reply.header('content-encoding', enc);
       reply.removeHeader('content-length');
       reply.header('vary', 'accept-encoding');
@@ -225,12 +309,11 @@ export async function buildApp() {
     // 表现为后台小接口（登录、/me 等 <1KB 响应）全部不可用。
     const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload));
     if (buf.length < 1024) return payload; // 太小，不压缩，也绝不带 content-encoding
+    const out = await compressCached(buf, enc);
     reply.header('content-encoding', enc);
-    reply.removeHeader('content-length');
+    reply.header('content-length', out.length);
     reply.header('vary', 'accept-encoding');
-    return enc === 'br'
-      ? zlib.brotliCompressSync(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
-      : zlib.gzipSync(buf, { level: 6 });
+    return out;
   });
 
   // 前台公开接口：站点信息 + 导航分类
