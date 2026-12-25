@@ -7,6 +7,7 @@ import { normalizeRegion, regionText, REGION_ORDER } from '../lib/regions.js';
 import { proxied } from '../lib/image.js';
 import { looksLikePinyin, pinyinHits } from '../lib/pinyin.js';
 import { primarySource, blockedSource } from '../lib/primary.js';
+import { ftsMatchParam } from '../lib/fts.js';
 
 /** 列表卡片需要的字段，避免把 extra/description 带出去 */
 const CARD_FIELDS = `
@@ -500,9 +501,16 @@ export default async function publicRoutes(app) {
       params.push(region);
     }
     if (keyword) {
-      where.push('(v.title LIKE ? OR v.actors LIKE ? OR v.director LIKE ?)');
-      const like = `%${keyword}%`;
-      params.push(like, like, like);
+      // ≥3 字走 FTS5 全文索引（trigram 支持中文子串），短词退回 LIKE 全表扫
+      const fts = ftsMatchParam(keyword);
+      if (fts) {
+        where.push('v.id IN (SELECT rowid FROM videos_fts WHERE videos_fts MATCH ?)');
+        params.push(fts);
+      } else {
+        where.push('(v.title LIKE ? OR v.actors LIKE ? OR v.director LIKE ?)');
+        const like = `%${keyword}%`;
+        params.push(like, like, like);
+      }
     }
     // 标签 / 影人走索引表：逗号串 LIKE 是全表扫描（5 万行 650ms，还会卡住事件循环）
     // 索引里的标签/人名是去掉空格存的（源站有「汤姆 汉克斯」这种），查询也要同样处理
@@ -639,11 +647,21 @@ export default async function publicRoutes(app) {
       }
     }
 
-    const like = `%${q}%`;
-    const where =
-      "v.status = 'published' AND (v.title LIKE ? OR v.sub_title LIKE ? OR v.actors LIKE ? OR v.director LIKE ?)" +
-      hide.sql;
-    const params = [like, like, like, like, ...hide.params];
+    // ≥3 字走 FTS5 全文索引，避免 LIKE '%kw%' 全表扫描卡事件循环；短词退回 LIKE
+    const fts = ftsMatchParam(q);
+    let where, params;
+    if (fts) {
+      where =
+        "v.status = 'published' AND v.id IN (SELECT rowid FROM videos_fts WHERE videos_fts MATCH ?)" +
+        hide.sql;
+      params = [fts, ...hide.params];
+    } else {
+      const like = `%${q}%`;
+      where =
+        "v.status = 'published' AND (v.title LIKE ? OR v.sub_title LIKE ? OR v.actors LIKE ? OR v.director LIKE ?)" +
+        hide.sql;
+      params = [like, like, like, like, ...hide.params];
+    }
 
     // 与 /videos 一致：默认按同片合并，显式 dedupe=0 才看全部源记录
     const dedupe = request.query.dedupe !== '0' && request.query.dedupe !== 'false';

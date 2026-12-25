@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { config } from '../config.js';
 import { rebuildTaxonomy } from '../lib/taxonomy.js';
+import { ensureFts } from '../lib/fts.js';
 import { ensureRepColumn, rebuildReps } from '../lib/representative.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -19,6 +20,8 @@ export function initDb() {
   db.exec('PRAGMA busy_timeout = 5000;');
   db.exec(fs.readFileSync(path.join(here, 'schema.sql'), 'utf8'));
   migrate(db);
+  // 搜索全文索引（FTS5 trigram）：首次启动建索引，之后靠触发器同步；失败自动退回 LIKE
+  ensureFts(db, console);
 
   // 标签 / 影人索引：需要补建时手动执行 scripts/rebuild-taxonomy.mjs。
   // 不放在启动流程里——几万条数据的集合式写入会占着数据库锁，把服务拖住。
