@@ -61,7 +61,7 @@ function segCacheGet(key) {
 }
 
 function segCacheSet(key, buf) {
-  if (!SEG_CACHE_MAX_BYTES || buf.length > SEG_CACHE_MAX_BYTES) return;
+  if (!SEG_CACHE_MAX_BYTES || buf.length > SEG_CACHE_MAX_BYTES || buf.length > SEG_CACHE_ITEM_MAX) return;
   const old = SEG_CACHE.get(key);
   if (old) segCacheBytes -= old.buf.length;
   SEG_CACHE.set(key, { buf, at: Date.now() });
@@ -71,6 +71,52 @@ function segCacheSet(key, buf) {
     SEG_CACHE.delete(oldestKey);
     segCacheBytes -= oldest.buf.length;
   }
+}
+
+/*
+ * 普通（未加密）分片也进同一缓存：此前只有解密/剥头分片缓存，普通分片每次回源。
+ * 单个分片上限默认 8MB，超大分片不缓存（避免整包缓冲拖慢首帧/占满缓存）。
+ */
+const SEG_CACHE_ITEM_MAX = Number(process.env.PLAY_SEG_CACHE_ITEM_MB ?? 8) * 1024 * 1024;
+
+/*
+ * m3u8 播放列表短缓存：每次打开/切集都要回源拉列表再改写，高峰期上游慢就卡在起播。
+ * 默认只缓存 10 秒（PLAY_M3U8_CACHE_MS 可调，0 关闭）：带时效签名的上游地址
+ * 在 10 秒内复用改写结果是安全的，过期自动回源。只缓存改写后的文本，体积很小。
+ */
+const M3U8_CACHE_TTL_MS = Number(process.env.PLAY_M3U8_CACHE_MS ?? 10000);
+const M3U8_CACHE = new Map(); // rawUrl -> { body, at }
+function m3u8CacheGet(key) {
+  if (!M3U8_CACHE_TTL_MS) return null;
+  const hit = M3U8_CACHE.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > M3U8_CACHE_TTL_MS) { M3U8_CACHE.delete(key); return null; }
+  return hit.body;
+}
+function m3u8CacheSet(key, body) {
+  if (!M3U8_CACHE_TTL_MS) return;
+  if (M3U8_CACHE.size >= 200) M3U8_CACHE.delete(M3U8_CACHE.keys().next().value);
+  M3U8_CACHE.set(key, { body, at: Date.now() });
+}
+
+/*
+ * 下一分片预取：改写 m3u8 时顺带记下分片顺序，请求分片 N 时后台预取 N+1 进缓存，
+ * 播放器请求 N+1 时直接命中，把高峰期上游等待藏在当前分片的播放时间里。
+ * PLAY_PREFETCH=0 关闭；并发上限 4，失败静默（预取只是锦上添花，不能影响播放）。
+ */
+const PREFETCH_ENABLED = process.env.PLAY_PREFETCH !== '0';
+const NEXT_SEG = new Map(); // segCacheKey -> { abs, keyB64, ivHex }
+const prefetchInflight = new Set();
+let prefetchActive = 0;
+function segKeyOf(abs, keyB64, ivHex) {
+  return keyB64 ? `${abs}\u0000${keyB64}\u0000${ivHex}` : abs;
+}
+function registerSegmentOrder(segments) {
+  for (let i = 0; i + 1 < segments.length; i++) {
+    const cur = segments[i];
+    NEXT_SEG.set(segKeyOf(cur.abs, cur.keyB64, cur.ivHex), segments[i + 1]);
+  }
+  while (NEXT_SEG.size > 5000) NEXT_SEG.delete(NEXT_SEG.keys().next().value);
 }
 
 function proxyUrl(abs) {
@@ -206,6 +252,39 @@ function decryptAes128(buf, keyB64, ivHex) {
   }
 }
 
+async function prefetchSegment(entry) {
+  const key = segKeyOf(entry.abs, entry.keyB64, entry.ivHex);
+  if (prefetchInflight.has(key) || segCacheGet(key)) return;
+  if (prefetchActive >= 4) return;
+  const u = safeUrl(entry.abs);
+  if (!u) return;
+  prefetchInflight.add(key);
+  prefetchActive++;
+  try {
+    const res = await fetchUpstreamRetry(u, { Referer: u.origin, Origin: u.origin });
+    if (res.statusCode >= 400) { res.resume(); return; }
+    let buf = await readAll(res);
+    if (entry.keyB64) {
+      if (buf.length % 16 !== 0) return;
+      buf = decryptAes128(buf, entry.keyB64, entry.ivHex);
+      if (!buf) return;
+    }
+    const out = stripDisguise(buf);
+    if (out.length > 376 && out[0] === 0x47) segCacheSet(key, out);
+  } catch {
+    /* 预取失败静默：正式请求时还会正常回源 */
+  } finally {
+    prefetchInflight.delete(key);
+    prefetchActive--;
+  }
+}
+
+function maybePrefetchNext(raw, keyB64, ivHex) {
+  if (!PREFETCH_ENABLED || !SEG_CACHE_MAX_BYTES) return;
+  const next = NEXT_SEG.get(segKeyOf(raw, keyB64, ivHex));
+  if (next) prefetchSegment(next).catch(() => {});
+}
+
 /** 取某个 tag 的参数值，如 IV=0x1234、URI="..." */
 function tagAttr(line, name) {
   const m = new RegExp(`${name}=("([^"]*)"|0x[0-9A-Fa-f]+|[^,\\s]+)`, 'i').exec(line);
@@ -226,6 +305,7 @@ async function rewriteM3u8(body, base, extraHeaders) {
   const out = [];
   let key = null; // { b64, ivHex | null }
   let seq = 0;
+  const segments = []; // 记录分片顺序，供下一分片预取
 
   for (const line of lines) {
     const t = line.trim();
@@ -290,11 +370,17 @@ async function rewriteM3u8(body, base, extraHeaders) {
         purl += '&_k=' + encodeURIComponent(key.b64) + '&_i=' + iv;
       }
       out.push(purl);
+      segments.push({
+        abs,
+        keyB64: key ? key.b64 : '',
+        ivHex: key ? (key.ivHex || seq.toString(16)).replace(/^0x/i, '').toLowerCase() : '',
+      });
       seq++; // 媒体序号随每个分片 +1（RFC 8216 §5.2）
     } catch {
       out.push(line);
     }
   }
+  registerSegmentOrder(segments);
   return out.join('\n');
 }
 
@@ -329,9 +415,20 @@ export default async function playRoutes(app) {
     if (range && !hasKey && plainFile) extra.Range = range;
 
     const segCacheKey = hasKey ? `${raw}\u0000${keyB64}\u0000${ivHex}` : raw;
+    // m3u8 短缓存命中：跳过回源（只有确认为播放列表的地址才会进这个缓存）
+    if (!hasKey && !plainFile) {
+      const listHit = m3u8CacheGet(raw);
+      if (listHit) {
+        return reply
+          .header('content-type', 'application/vnd.apple.mpegurl')
+          .header('cache-control', 'no-store')
+          .send(listHit);
+      }
+    }
     if (!plainFile && !/\.m3u8(\?|$)/i.test(u.pathname)) {
       const hit = segCacheGet(segCacheKey);
       if (hit) {
+        maybePrefetchNext(raw, hasKey ? keyB64 : '', hasKey ? ivHex : '');
         return reply
           .header('content-type', 'video/mp2t')
           .header('content-length', hit.length)
@@ -396,6 +493,7 @@ export default async function playRoutes(app) {
         return reply.code(502).send({ ok: false, error: '上游播放列表读取中断' });
       }
       const rewritten = await rewriteM3u8(Buffer.concat(chunks).toString('utf8'), u, extra);
+      m3u8CacheSet(raw, rewritten);
       return reply
         .header('content-type', 'application/vnd.apple.mpegurl')
         .header('cache-control', 'no-store')
@@ -488,6 +586,7 @@ export default async function playRoutes(app) {
           .send(buf);
       }
       if (looksTs) segCacheSet(segCacheKey, out);
+      maybePrefetchNext(raw, hasKey ? keyB64 : '', hasKey ? ivHex : '');
       return reply
         .header('content-type', 'video/mp2t')
         .header('content-length', out.length)
@@ -495,7 +594,30 @@ export default async function playRoutes(app) {
         .send(out);
     }
 
+    // 普通未加密分片：大小已知且不超上限时整包缓冲并进缓存（回看/多人同看/预取命中），
+    // 超大或大小未知仍流式透传，避免整包缓冲拖慢首帧。
+    const plainCl = Number(res.headers['content-length'] || 0);
+    const looksSegment = /video\/mp2t/i.test(ct) || /\.(ts|m4s)(\?|$)/i.test(u.pathname);
+    if (!range && looksSegment && plainCl > 0 && plainCl <= SEG_CACHE_ITEM_MAX && SEG_CACHE_MAX_BYTES) {
+      let buf;
+      try {
+        buf = await readAll(res, SEG_CACHE_ITEM_MAX);
+      } catch (e) {
+        abortUpstream();
+        return reply.code(502).send({ ok: false, error: '分片读取失败：' + e.message });
+      }
+      const out = stripDisguise(buf);
+      if (out.length > 376 && out[0] === 0x47) segCacheSet(segCacheKey, out);
+      maybePrefetchNext(raw, '', '');
+      return reply
+        .header('content-type', ct || 'video/mp2t')
+        .header('content-length', out.length)
+        .header('cache-control', 'no-store')
+        .send(out);
+    }
+
     // ts / key / 其它：流式透传（含 Range 续传）
+    maybePrefetchNext(raw, '', '');
     reply.code(res.statusCode);
     reply.header('content-type', ct || 'application/octet-stream');
     if (res.headers['content-length']) {
