@@ -17,8 +17,8 @@ RUN sed -i 's#dl-cdn.alpinelinux.org#mirrors.aliyun.com#g' /etc/apk/repositories
 WORKDIR /app
 
 # 先装依赖（利用 Docker 层缓存，代码改动不用重装）
-COPY package.json ./
-RUN npm install --omit=dev --no-audit --no-fund
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
 
 # 代码与前端静态资源
 COPY src ./src
@@ -27,12 +27,12 @@ COPY admin ./admin
 
 ENV NODE_ENV=production \
     TZ=Asia/Shanghai \
-    PORT=8080 \
+    PORT=18888 \
     HOST=0.0.0.0 \
     DATA_DIR=/app/data \
     WEB_DIST=/app/web
 
-EXPOSE 8080
+EXPOSE 18888
 
 VOLUME ["/app/data"]
 
@@ -40,4 +40,4 @@ ENTRYPOINT ["/sbin/tini","--"]
 CMD ["node","src/index.js"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||8080)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||18888)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"

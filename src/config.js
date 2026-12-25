@@ -10,13 +10,13 @@ function env(name, fallback) {
 }
 
 export const config = {
-  port: Number(env('PORT', '8080')),
+  port: Number(env('PORT', '18888')),
   /** :: 表示 IPv4 + IPv6 双栈监听（Linux 默认 bindv6only=0），外网可走 IPv6 直连 */
   host: env('HOST', '::'),
 
   /**
    * 可选的"整站访问口令"（HTTP Basic）。
-   * 留空=不启用，仅适合纯局域网；一旦要把 8080 暴露到公网（IPv6 直连 / 穿透），
+   * 留空=不启用，仅适合纯局域网；一旦要把服务端口暴露到公网（IPv6 直连 / 穿透），
    * 必须设置，否则任何人都能调用下载接口往 NAS 里写文件。
    */
   gateUser: env('GATE_USER', ''),
@@ -26,9 +26,9 @@ export const config = {
   /** 数据目录：SQLite、海报缓存、备份都放在这里，Docker 里挂载出去即可持久化 */
   dataDir: path.resolve(env('DATA_DIR', path.join(cwd, 'data'))),
   /** 前端构建产物目录 */
-  webDist: path.resolve(env('WEB_DIST', path.join(cwd, '..', 'web', 'dist'))),
+  webDist: path.resolve(env('WEB_DIST', path.join(cwd, 'web'))),
 
-  /** 对外访问地址，用于生成分享链接，例如 http://192.168.1.10:8080 */  siteUrl: env('SITE_URL', ''),
+  /** 对外访问地址，用于生成分享链接，例如 http://192.168.1.10:18888 */  siteUrl: env('SITE_URL', ''),
 
   /** 首次启动时创建的管理员 */
   adminUser: env('ADMIN_USER', 'admin'),

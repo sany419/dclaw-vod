@@ -18,24 +18,38 @@
 ### Docker Compose（推荐）
 
 ```bash
-git clone https://github.com/<your-name>/dclaw-vod.git
+git clone https://github.com/sany419/dclaw-vod.git
 cd dclaw-vod
 mkdir -p data downloads library
 docker compose up -d --build
 ```
 
-浏览器打开 `http://<设备IP>:8000` 即可使用。
+浏览器打开 `http://<设备IP>:18888` 即可使用。
 
 > 首次启动的管理员账号密码：未设置 `ADMIN_PASSWORD` 时会自动生成随机密码，打印在容器日志里：
 > ```bash
 > docker logs dclaw-vod | grep -i password
 > ```
 
+### 直接用 Node 运行（不用 Docker）
+
+需要 Node.js ≥ 22.13：
+
+```bash
+git clone https://github.com/sany419/dclaw-vod.git
+cd dclaw-vod
+mkdir -p data downloads library
+npm ci --omit=dev
+PORT=18888 node src/index.js
+```
+
+浏览器打开 `http://localhost:18888` 即可。直播转码需要本机装有 ffmpeg，没有也不影响点播。
+
 ### 常用配置（docker-compose.yml）
 
 | 变量 | 说明 | 默认 |
 |---|---|---|
-| `PORT` | 服务端口 | `8000` |
+| `PORT` | 服务端口 | `18888` |
 | `ADMIN_USER` / `ADMIN_PASSWORD` | 首次启动创建的管理员；留空则随机生成并打印在日志 | `admin` / 空 |
 | `GATE_USER` / `GATE_PASS` | 整站访问口令（仅对非局域网来源生效），**暴露公网时强烈建议设置** | 空 = 不启用 |
 | `LIBRARY_DIR` 挂载 | 影视库根目录，改成你自己的媒体库路径 | `./library` |

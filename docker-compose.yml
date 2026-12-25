@@ -8,12 +8,12 @@ services:
     restart: unless-stopped
 
     # host 网络：Docker 桥接网络访问部分采集源会 ETIMEDOUT，宿主机本身正常。
-    # host 模式下 ports 映射失效，服务直接监听宿主机 8080（PORT 变量仅容器内生效）。
+    # host 模式下 ports 映射失效，服务直接监听宿主机 18888（由下方 PORT 变量决定）。
     network_mode: host
 
     environment:
       TZ: Asia/Shanghai
-      PORT: 8000
+      PORT: 18888
       # :: = 同时监听 IPv4 与 IPv6（Linux bindv6only=0 时双栈），外网走 IPv6 直连
       HOST: "::"
       # 可选：整站访问口令（HTTP Basic），只对"非局域网来源"生效。
