@@ -390,8 +390,10 @@ export async function buildApp() {
       // 每次刷新重下 hls.min.js 124KB + 5 个 app.*.js）。关掉后由 setHeaders 单独决定。
       cacheControl: false,
       setHeaders(res, filePath) {
-        // HTML 永远不缓存，保证后台改的站点设置刷新前台立即生效
-        if (filePath.endsWith('.html')) {
+        // HTML / Service Worker / manifest 永远不缓存：SW 脚本被长缓存会卡住
+        // 前台更新（新版壳永远装不上），manifest 改名/改图标也要立即生效。
+        if (filePath.endsWith('.html') || filePath.endsWith('sw.js') ||
+            filePath.endsWith('.webmanifest')) {
           res.setHeader('Cache-Control', 'no-cache');
           return;
         }
