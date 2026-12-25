@@ -4,7 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <title>影库</title>
-<link rel="stylesheet" href="/app.css?v=20261222a">
+<meta name="theme-color" id="themeColor" content="#FBFAF7">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.svg">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="/app.css?v=20261225c">
 </head>
 <body>
 <div class="app-shell">
@@ -27,6 +34,7 @@
         <form class="search wide" id="searchForm">
           <input id="searchInput" type="search" placeholder="搜索影片 / 演员" autocomplete="off">
           <button type="submit" aria-label="搜索">⌕</button>
+          <div class="search-suggest" id="searchSuggest" role="listbox"></div>
         </form>
         <a class="tb-admin" href="/admin/" target="_blank" rel="noopener" title="进入后台管理">后台</a>
         <div class="theme-wrap" id="themeWrap">
@@ -43,12 +51,26 @@
     <footer class="footer">私有影库 · 内容由采集源提供</footer>
   </div>
 </div>
+<!-- 移动端底部导航 + 分类抽屉（桌面端 CSS 隐藏） -->
+<nav class="bottom-nav" aria-label="底部导航">
+  <a href="#/" data-route="/"><i>🏠</i><span>首页</span></a>
+  <a href="#" id="bnCats" data-route="/cat"><i>🗂️</i><span>分类</span></a>
+  <a href="#/live" data-route="/live"><i>📺</i><span>直播</span></a>
+  <a href="#/fav" data-route="/fav"><i>★</i><span>收藏</span></a>
+  <a href="#/history" data-route="/history"><i>🕘</i><span>记录</span></a>
+</nav>
+<div class="cat-overlay" id="catOverlay"></div>
+<div class="cat-drawer" id="catDrawer" role="dialog" aria-label="全部分类">
+  <div class="cd-head">全部分类</div>
+  <div class="cd-list" id="catDrawerList"></div>
+</div>
 <!-- 前台脚本按依赖顺序加载：共享同一个全局作用域（classic script，非 module）。
      拆成 5 个文件只为可维护性，行为与原来单文件 IIFE 完全一致。 -->
-<script src="/app.core.js?v=20261222a"></script>
-<script src="/app.list.js?v=20261222a"></script>
-<script src="/app.player.js?v=20261222a"></script>
-<script src="/app.live.js?v=20261222a"></script>
-<script src="/app.boot.js?v=20261222a"></script>
+<script src="/app.core.js?v=20261225c"></script>
+<script src="/app.ui.js?v=20261225c"></script>
+<script src="/app.list.js?v=20261225c"></script>
+<script src="/app.player.js?v=20261225c"></script>
+<script src="/app.live.js?v=20261225c"></script>
+<script src="/app.boot.js?v=20261225c"></script>
 </body>
 </html>

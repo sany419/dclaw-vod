@@ -221,19 +221,22 @@
   // 直播不再自动进全屏：早期版本点台后会自动横屏全屏，现已取消（见 enterFs 注释）
   async function renderLive() {
     destroyLiveHls();
-    $app.innerHTML = `<div class="loading">加载直播频道…</div>`;
+    $app.innerHTML = skeletonCards(12);
     let d;
     try {
       d = await api('/live/channels');
     } catch (e) {
-      $app.innerHTML = `<div class="empty">直播频道加载失败：${esc(e.message)}</div>`;
+      $app.innerHTML = errorState('直播频道加载失败：' + e.message);
       return;
     }
     if (!d.enabled || !d.count) {
       const errs = d.errors && d.errors.length
         ? `<br><span class="muted">${esc(d.errors.map((x) => x.name + '：' + x.message).join('；'))}</span>`
         : '';
-      $app.innerHTML = `<div class="empty">还没有配置 IPTV 直播源。<br>请到后台「设置 → IPTV 直播源」添加 M3U / TXT / 自定义 源。${errs}</div>`;
+      $app.innerHTML = emptyState('📺', '还没有配置 IPTV 直播源',
+        '到后台「设置 → IPTV 直播源」添加 M3U / TXT / 自定义源后，这里就能看直播',
+        '<a class="btn sm" href="/admin/" target="_blank" rel="noopener">去后台添加</a>') +
+        (errs ? `<div class="empty">${errs}</div>` : '');
       return;
     }
 
@@ -408,7 +411,7 @@
       }
       const box = document.getElementById('liveChannels');
       if (!list.length) {
-        box.innerHTML = '<div class="empty">没有频道</div>';
+        box.innerHTML = emptyState('📺', '没有频道', '换个分类或清空搜索试试');
         return;
       }
       // 按子分类归并
@@ -437,7 +440,7 @@
           .join('');
         html += '</div></div>';
       }
-      if (!html) html = '<div class="empty">没有频道</div>';
+      if (!html) html = emptyState('📺', '没有频道', '换个分类或清空搜索试试');
       box.innerHTML = html;
       box.querySelectorAll('.live-ch').forEach((el) => {
         el.onclick = () => {

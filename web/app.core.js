@@ -10,6 +10,8 @@
     document.documentElement.setAttribute('data-theme', t);
     // 按钮显示「点一下会变成什么」：现在是白天就画太阳，是夜晚就画月亮
     $themeBtn.textContent = t === 'dark' ? '☀' : '☾';
+    const tc = document.getElementById('themeColor');
+    if (tc) tc.setAttribute('content', t === 'dark' ? '#0B0B0D' : '#FBFAF7');
     localStorage.setItem('theme', t);
   }
   // 默认白天：纸感浅色是站点主视觉，夜晚只是可选
@@ -494,10 +496,12 @@
     return v.remarks ? `<div class="tag">${esc(v.remarks)}</div>` : '';
   }
   function card(v) {
+    const yearBadge = v.year ? `<div class="badge-year">${esc(v.year)}</div>` : '';
+    const sub = [v.categoryName, v.area].filter(Boolean).map(esc).join(' · ');
     return `<a class="card" href="#/play/${v.id}">
-      <div class="poster">${poster(v)}${rate(v)}${rem(v)}</div>
-      <div class="title">${esc(v.title)}</div>
-      <div class="sub">${esc(v.year || '')} ${esc(v.categoryName || '')}</div>
+      <div class="poster">${poster(v)}${yearBadge}${rate(v)}${rem(v)}</div>
+      <div class="title" title="${esc(v.title)}">${esc(v.title)}</div>
+      <div class="sub">${sub}</div>
     </a>`;
   }
 
@@ -588,6 +592,7 @@
       })
       .join('');
     syncNavActive();
+    if (typeof renderCatDrawer === 'function') renderCatDrawer();
   }
 
   /** 左侧导航高亮：按当前 hash 匹配 榜单 / 分类 等入口 */
@@ -676,7 +681,7 @@
 
   /* ---------- 我的收藏 ---------- */
   async function renderFav() {
-    $app.innerHTML = `<div class="loading">加载中…</div>`;
+    $app.innerHTML = skeletonCards(12);
     await prepareOwnerSync().catch(() => {});
     let d = { items: [] };
     try {
@@ -688,7 +693,8 @@
       `<p style="color:var(--muted);font-size:14px">共 ${items.length} 部</p></div></div>` +
       (items.length
         ? `<div class="grid">${items.map(card).join('')}</div>`
-        : `<div class="empty">还没有收藏。播放页标题旁的「☆ 收藏」点一下就行。</div>`);
+        : emptyState('☆', '还没有收藏', '在播放页点标题旁的「☆ 收藏」，喜欢的片子就会出现在这里',
+            '<a class="btn sm" href="#/">去首页逛逛</a>'));
   }
 
   /* ---------- 最近观看（独立页面）---------- */
@@ -716,7 +722,7 @@
   }
 
   async function renderHistory() {
-    $app.innerHTML = `<div class="loading">加载中…</div>`;
+    $app.innerHTML = skeletonCards(12);
     await prepareOwnerSync().catch(() => {});
     let d = { items: [] };
     try {
@@ -736,7 +742,8 @@
                 `<button class="hist-del" data-vids="${esc(g.ids.join(','))}" title="移出最近观看">✕</button></div>`,
             )
             .join('')}</div>`
-        : `<div class="empty">还没有观看记录，去首页挑一部开始看吧。</div>`) +
+        : emptyState('🕘', '还没有观看记录', '看过的片子会自动记在这里，进度还会跨设备同步',
+            '<a class="btn sm" href="#/">去首页挑一部</a>')) +
       `</div>`;
 
     $app.querySelectorAll('.hist-del').forEach((btn) => {
@@ -758,7 +765,8 @@
           const left = $app.querySelectorAll('.hist-item').length;
           const results = document.getElementById('historyResults');
           if (!left && results)
-            results.innerHTML = `<div class="empty">还没有观看记录，去首页挑一部开始看吧。</div>`;
+            results.innerHTML = emptyState('🕘', '还没有观看记录', '看过的片子会自动记在这里',
+              '<a class="btn sm" href="#/">去首页挑一部</a>');
         } catch (e) {
           btn.disabled = false;
         }
@@ -777,6 +785,8 @@
     // 切路由先作废上一个滚动加载器：旧请求回来会自检 seq 丢弃，不会往新页面追加
     infiniteActive = null;
     syncNavActive();
+    if (typeof syncBottomNav === 'function') syncBottomNav();
+    if (typeof closeCatDrawer === 'function') closeCatDrawer();
     // 播放页整体收窄 1/5，播放器不再顶满整屏
     $app.classList.toggle('play-page', parts[0] === 'play');
     // 播放页把滚动权交给左右两栏，右栏（播放源/选集/猜你喜欢）不跟左栏一起滚

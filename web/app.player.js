@@ -49,14 +49,14 @@
 
   /* ---------- 播放页（固定主源 + 人工换源）---------- */
   async function renderPlay(id) {
-    $app.innerHTML = `<div class="loading">加载中…</div>`;
+    $app.innerHTML = skeletonHome();
     // 打开视频只请求一次详情：后端 /api/videos/:id 已把 playLines 换成固定主源的线路。
     // 不再逐条测速、不再跨源聚合；其它源只在用户点「换源」时才按需加载。
     let detail = null;
     try {
       detail = await api(`/videos/${id}`);
     } catch (e) {
-      $app.innerHTML = `<div class="empty">加载失败</div>`;
+      $app.innerHTML = errorState('影片详情没拉到，可能已被删除或服务暂时不可用');
       return;
     }
     const v = detail && detail.video ? detail.video : null;
@@ -214,8 +214,14 @@
       `</div>` +
       `</div>` +
       `</div>` +
+      `<div class="play-sticky" id="playSticky"><button type="button">▶ ${
+        resume && resume.position > 10
+          ? '继续播放 · 第 ' + (resume.episodeIndex + 1) + ' 集 ' + fmtPos(resume.position)
+          : '立即播放'
+      }</button></div>` +
       `</div>`;
 
+    if (typeof initStickyPlay === 'function') initStickyPlay();
     const favBtn = document.getElementById('favBtn');
     if (favBtn) {
       favBtn.onclick = async () => {
@@ -558,14 +564,36 @@
 
     function renderEps(c, i, epIndex) {
       const box = document.getElementById('epBox');
-      box.innerHTML = `<div class="sp-head">选集<span class="sp-sub">共 ${
-        c.episodes.length
-      } 集</span></div><div class="episodes">${c.episodes
-        .map((e, j) => `<div class="ep ${j === epIndex ? 'active' : ''}" data-j="${j}">${esc(e.name)}</div>`)
-        .join('')}</div>`;
-      box.querySelectorAll('.ep').forEach((ep) => {
-        ep.onclick = () => loadCandidate(i, +ep.dataset.j);
-      });
+      const total = c.episodes.length;
+      const GROUP = 50;
+      // 集数多时按 50 一组分段，默认定位到当前播放集所在组，不用滚半天找集
+      let group = total > GROUP ? Math.floor((epIndex || 0) / GROUP) : 0;
+      const draw = () => {
+        const from = group * GROUP;
+        const slice = total > GROUP ? c.episodes.slice(from, from + GROUP) : c.episodes;
+        const tabs = total > GROUP
+          ? `<div class="ep-groups">${Array.from(
+              { length: Math.ceil(total / GROUP) },
+              (_, g) => `<button type="button" class="ep-group${g === group ? ' on' : ''}" data-g="${g}">${
+                g * GROUP + 1}–${Math.min(total, (g + 1) * GROUP)}</button>`,
+            ).join('')}</div>`
+          : '';
+        box.innerHTML = `<div class="sp-head">选集<span class="sp-sub">共 ${total} 集</span></div>` +
+          tabs +
+          `<div class="episodes">${slice
+            .map((e, k) => {
+              const j = from + k;
+              return `<div class="ep ${j === epIndex ? 'active' : ''}" data-j="${j}" tabindex="-1">${esc(e.name)}</div>`;
+            })
+            .join('')}</div>`;
+        box.querySelectorAll('.ep').forEach((ep) => {
+          ep.onclick = () => loadCandidate(i, +ep.dataset.j);
+        });
+        box.querySelectorAll('.ep-group').forEach((btn) => {
+          btn.onclick = () => { group = +btn.dataset.g; draw(); };
+        });
+      };
+      draw();
     }
 
     /** 把「换不换源」交回用户：不自动消失，避免播放器在后台自己反复切 */
@@ -903,6 +931,7 @@
     }
 
     let pfOpen = '';
+    let pfEpGroup = null;
     function closePf() {
       pfOpen = '';
       if (pfPanel) pfPanel.hidden = true;
@@ -918,10 +947,23 @@
       if (which === 'ep') {
         const c = candidates[curIdx];
         const eps = c ? c.episodes : [];
+        // 全屏选集同样按 50 分组，默认当前集所在组
+        const G = 50;
+        if (pfEpGroup == null || pfEpGroup * G >= eps.length)
+          pfEpGroup = eps.length > G ? Math.floor(curEpIndex / G) : 0;
+        const from = pfEpGroup * G;
+        const slice = eps.length > G ? eps.slice(from, from + G) : eps;
+        const tabs = eps.length > G
+          ? `<div class="ep-groups pf-groups">${Array.from(
+              { length: Math.ceil(eps.length / G) },
+              (_, g) => `<button type="button" class="ep-group${g === pfEpGroup ? ' on' : ''}" data-pfg="${g}">${
+                g * G + 1}–${Math.min(eps.length, (g + 1) * G)}</button>`,
+            ).join('')}</div>`
+          : '';
         html =
-          `<div class="pf-head">选集<span>共 ${eps.length} 集</span></div>` +
-          `<div class="pf-grid">${eps
-            .map((e, j) => `<button class="pf-item ${j === curEpIndex ? 'on' : ''}" type="button" data-ep="${j}">${esc(e.name)}</button>`)
+          `<div class="pf-head">选集<span>共 ${eps.length} 集</span></div>` + tabs +
+          `<div class="pf-grid">${slice
+            .map((e, k) => `<button class="pf-item ${from + k === curEpIndex ? 'on' : ''}" type="button" data-ep="${from + k}">${esc(e.name)}</button>`)
             .join('')}</div>`;
       } else if (which === 'src') {
         html =
@@ -938,6 +980,9 @@
       }
       pfPanel.innerHTML = html;
       pfPanel.hidden = false;
+      pfPanel.querySelectorAll('[data-pfg]').forEach((b) => {
+        b.onclick = () => { pfEpGroup = +b.dataset.pfg; renderPf('ep'); };
+      });
       pfPanel.querySelectorAll('[data-ep]').forEach((b) => {
         b.onclick = () => { closePf(); loadCandidate(curIdx, +b.dataset.ep, false); };
       });

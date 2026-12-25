@@ -80,7 +80,7 @@
 
   async function renderHome() {
     const seq = ++homeRenderSeq;
-    $app.innerHTML = `<div class="loading">加载中…</div>`;
+    $app.innerHTML = skeletonHome();
 
     // 三个接口同时发出；首页主体只等 /home，榜单与观看记录回来后各自补进占位区。
     const homeReq = api('/home');
@@ -95,7 +95,7 @@
     try {
       d = await homeReq;
     } catch (e) {
-      if (seq === homeRenderSeq) $app.innerHTML = `<div class="empty">加载失败，请稍后重试</div>`;
+      if (seq === homeRenderSeq) $app.innerHTML = errorState('首页数据没拉到，检查一下 NAS 是否在线');
       return;
     }
     if (seq !== homeRenderSeq) return;
@@ -103,10 +103,17 @@
     const sl = d.slider || [];
     const hot = dedupeByTitle(d.hot) || [];
     const sideTwo = hot.slice(0, 2);
+    const heroSlides = sl.slice(0, 5);
     const focus = sl.length
-      ? `<div class="wallTop">${bigHero(sl[0])}` +
+      ? `<div class="hero-wrap" id="heroWrap"><div class="hero-bg"></div>` +
+        `<div class="wallTop"><div class="hero-slot">${bigHero(sl[0])}</div>` +
         (sideTwo.length
           ? `<div class="side">${sideTwo.map(miniHero).join('')}</div>`
+          : '') +
+        '</div>' +
+        (heroSlides.length > 1
+          ? `<div class="hero-dots">${heroSlides.map((_, i) =>
+              `<button type="button" class="${i === 0 ? 'on' : ''}" aria-label="第 ${i + 1} 张"></button>`).join('')}</div>`
           : '') +
         '</div>'
       : '';
@@ -144,6 +151,8 @@
       `<div class="live" id="homeSourceCount" style="display:none"><i></i><span></span></div>` +
       '</div>' +
       `<div class="wall-body"><div class="wall">${wall}</div><div id="homeRankSlot"></div></div>`;
+
+    if (typeof startHeroRotation === 'function') startHeroRotation(heroSlides);
 
     historyTask.then(([histRes]) => {
       if (seq !== homeRenderSeq) return;
@@ -467,7 +476,7 @@
 
     $app.innerHTML =
       (headHtml || '') +
-      `<div class="${gridClass || 'grid'}" id="${gridId}"></div>` +
+      `<div class="${gridClass || 'grid'}" id="${gridId}">${skeletonCards(12)}</div>` +
       `<div id="${moreId}" class="list-more"></div>` +
       (tailHtml || '');
     const grid = document.getElementById(gridId);
@@ -485,6 +494,7 @@
         if (seq !== infiniteSeq || myGen !== ctrl.gen) return; // 路由切走 / 下拉深采重刷了，丢弃这次结果
         const items = (d && d.items) || [];
         ctrl.page += 1;
+        if (ctrl.page === 1) grid.innerHTML = ''; // 清掉首屏骨架
         if (items.length) grid.insertAdjacentHTML('beforeend', items.map(cardHtml).join(''));
         // 收口只认 hasMore（服务端 emptyRun/pagecount 已判好），没有就退回 pages 比较
         const hasMore = d && typeof d.hasMore === 'boolean'
@@ -492,7 +502,11 @@
           : ctrl.page < (d && d.pages ? d.pages : 1);
         ctrl.done = !hasMore;
         // 空页同样要收口，否则 fillIfShort 会在空榜单上无限翻页
-        if (!grid.childElementCount) hint(emptyText || '暂无内容');
+        if (!grid.childElementCount && ctrl.done) {
+          grid.innerHTML = emptyState('🎬', '这里暂时是空的', emptyText || '暂无内容',
+            '<a class="btn sm" href="#/">回首页</a>');
+          hint('');
+        } else if (!grid.childElementCount) hint('加载中…');
         else hint(ctrl.done ? '— 没有更多了 —' : '');
         if (items.length) ctrl.emptyTries = 0;
         // 空页但服务端说「还有」：页面高度一点没变，滚动事件再也不会触发，
@@ -539,13 +553,13 @@
       ctrl.done = false;
       ctrl.loading = false;
       ctrl.emptyTries = 0;
-      if (grid) grid.innerHTML = '';
+      if (grid) grid.innerHTML = skeletonCards(12);
       ctrl.loadNext().then(fillIfShort);
     };
     return ctrl;
   }
   async function renderCat(slug, params) {
-    $app.innerHTML = `<div class="loading">加载中…</div>`;
+    $app.innerHTML = skeletonCards(12);
     const cat = params.get('cat') || slug;
     const cur = {
       cat,
@@ -644,7 +658,7 @@
   async function renderRank(type, params) {
     const cur = RANK_TABS.some((t) => t[0] === type) ? type : 'hot';
     const cat = params.get('cat') || '';
-    $app.innerHTML = `<div class="loading">加载中…</div>`;
+    $app.innerHTML = skeletonCards(12);
     const meta = RANK_TABS.find((t) => t[0] === cur) || RANK_TABS[0];
     const qs = cat ? `?cat=${encodeURIComponent(cat)}` : '';
     const tabs = RANK_TABS.map(
@@ -778,7 +792,8 @@
   function searchResultHtml(q, d) {
     let html = `<div style="margin:8px 0 14px;color:var(--muted)">“${esc(q)}” 共 ${d.total} 条结果</div>`;
     if (d.items.length) html += `<div class="grid">${d.items.map(card).join('')}</div>`;
-    else html += `<div class="empty">本站没有找到相关影片</div>`;
+    else html += emptyState('🔍', '本站没有找到相关影片', '正在向采集源补充，稍等一下；也可以换个关键词试试',
+      '<a class="btn sm" href="#/rank/hot">看看热播榜</a>');
     return html;
   }
 
@@ -888,7 +903,7 @@
       headHtml,
       tailHtml: `<div id="searchExt"></div>`,
       cardHtml: card,
-      emptyText: '本站没有找到相关影片',
+      emptyText: '本站暂时没有，正在向采集源补充；也可以换个关键词或看看热播榜',
       fetchPage: (page) => api(
         `/search?q=${encodeURIComponent(q)}&page=${page}&size=24&dedupe=1`,
       ).then((d) => {
