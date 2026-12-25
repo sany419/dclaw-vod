@@ -784,6 +784,19 @@
     if ($mainCol && $mainCol.scrollTop) $mainCol.scrollTop = 0;
     // 切路由先作废上一个滚动加载器：旧请求回来会自检 seq 丢弃，不会往新页面追加
     infiniteActive = null;
+    // 离开直播/播放页必须先销毁播放器再换页：只靠 innerHTML 移除 video，
+    // 安卓浏览器解码面不清除，直播画面会残留盖住新页面（实测 bug）。
+    if (parts[0] !== 'live' && typeof teardownLive === 'function') teardownLive();
+    if (parts[0] !== 'play' && typeof teardownPlayer === 'function') teardownPlayer();
+    // 兜底清扫：任何残留 video 一律停播清空移除（新页面会新建自己的）
+    if (parts[0] !== 'live' && parts[0] !== 'play') {
+      document.querySelectorAll('video').forEach((v) => {
+        try { v.pause(); } catch (e) {}
+        v.removeAttribute('src');
+        try { v.load(); } catch (e) {}
+        v.remove();
+      });
+    }
     syncNavActive();
     if (typeof syncBottomNav === 'function') syncBottomNav();
     if (typeof closeCatDrawer === 'function') closeCatDrawer();

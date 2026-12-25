@@ -2,6 +2,9 @@
   /* ---------- 直播（IPTV）---------- */
   let liveHls = null;
   let liveMts = null;
+  let liveVideoEl = null;
+  let livePlaySeq = 0;
+  let liveRenderSeq = 0;
   function destroyLiveHls() {
     if (liveHls) {
       try { liveHls.destroy(); } catch (e) {}
@@ -14,6 +17,24 @@
       try { liveMts.destroy(); } catch (e) {}
       liveMts = null;
     }
+  }
+  /** 离开直播页时彻底清理：销毁 HLS/mpegts、暂停并清空 video、移除元素。
+   *  只靠 innerHTML 换页移除 video 不够——安卓浏览器上解码面（Surface）不会随
+   *  DOM 移除而清除，直播画面会残留在新页面上、声音也可能继续。 */
+  function teardownLive() {
+    livePlaySeq += 1;
+    liveRenderSeq += 1;
+    destroyLiveHls();
+    const v = liveVideoEl || document.getElementById('liveVideo');
+    if (v) {
+      try { v.pause(); } catch (e) {}
+      v.onerror = null;
+      v.removeAttribute('src');
+      try { v.load(); } catch (e) {}
+      if (v.parentElement) v.parentElement.classList.remove('fs-fixed');
+      v.remove();
+    }
+    liveVideoEl = null;
   }
   function fmtClock(iso) {
     const d = new Date(iso);
@@ -67,6 +88,8 @@
   }
 
   async function playLive(video, url, name) {
+    const mySeq = ++livePlaySeq;
+    liveVideoEl = video;
     destroyLiveHls();
     video.onerror = null;
     const box0 = document.getElementById('liveNow');
@@ -188,6 +211,7 @@
     // 根本触发不了回退逻辑，所以必须由服务端先探测编码再决定。
     showMsg('正在连接直播源…');
     try { await loadScript('/hls.min.js'); await loadScript('/vendor/mpegts.js'); } catch (e) {}
+    if (mySeq !== livePlaySeq || !video.isConnected) return;
 
     let plan = null;
     try {
@@ -197,6 +221,7 @@
     } catch (e) {
       plan = null;
     }
+    if (mySeq !== livePlaySeq || !video.isConnected) return;
 
     if (plan && plan.mode === 'direct') {
       showMsg('正在连接直播源（直连，不转码）…');
@@ -220,15 +245,17 @@
   }
   // 直播不再自动进全屏：早期版本点台后会自动横屏全屏，现已取消（见 enterFs 注释）
   async function renderLive() {
-    destroyLiveHls();
+    teardownLive();
+    const myRender = ++liveRenderSeq;
     $app.innerHTML = skeletonCards(12);
     let d;
     try {
       d = await api('/live/channels');
     } catch (e) {
-      $app.innerHTML = errorState('直播频道加载失败：' + e.message);
+      if (myRender === liveRenderSeq) $app.innerHTML = errorState('直播频道加载失败：' + e.message);
       return;
     }
+    if (myRender !== liveRenderSeq) return;
     if (!d.enabled || !d.count) {
       const errs = d.errors && d.errors.length
         ? `<br><span class="muted">${esc(d.errors.map((x) => x.name + '：' + x.message).join('；'))}</span>`
@@ -284,6 +311,7 @@
       </div>`;
 
     const video = document.getElementById('liveVideo');
+    liveVideoEl = video;
     // curKey: all | src:<源id> | grp:<源id>|<组名>
     let curKey = 'all';
     let curSearch = '';

@@ -1,6 +1,17 @@
 'use strict';
   let activePlayerSession = 0;
   let activePlayerCleanup = null;
+  let playRenderSeq = 0;
+  /** 离开播放页时彻底清理（setupPlayer 注册的完整清理：停播/销毁 HLS/清定时器/移除 video） */
+  function teardownPlayer() {
+    playRenderSeq += 1;
+    if (activePlayerCleanup) {
+      const fn = activePlayerCleanup;
+      activePlayerCleanup = null;
+      try { fn(); } catch (e) {}
+    }
+    destroyHls();
+  }
   const MEDIA_SESSION_ACTIONS = [
     'play',
     'pause',
@@ -49,6 +60,8 @@
 
   /* ---------- 播放页（固定主源 + 人工换源）---------- */
   async function renderPlay(id) {
+    teardownPlayer();
+    const myRender = ++playRenderSeq;
     $app.innerHTML = skeletonHome();
     // 打开视频只请求一次详情：后端 /api/videos/:id 已把 playLines 换成固定主源的线路。
     // 不再逐条测速、不再跨源聚合；其它源只在用户点「换源」时才按需加载。
@@ -56,9 +69,10 @@
     try {
       detail = await api(`/videos/${id}`);
     } catch (e) {
-      $app.innerHTML = errorState('影片详情没拉到，可能已被删除或服务暂时不可用');
+      if (myRender === playRenderSeq) $app.innerHTML = errorState('影片详情没拉到，可能已被删除或服务暂时不可用');
       return;
     }
+    if (myRender !== playRenderSeq) return;
     const v = detail && detail.video ? detail.video : null;
 
     // /api/videos/:id 已返回全部采集源的线路（每条带 sourceId/sourceName/isPrimary/videoId），
@@ -93,6 +107,7 @@
       api(`/history/${mainVideoId}?device=${dev}`).catch(() => null),
       api(`/favorites/ids?device=${dev}`).catch(() => ({ ids: [] })),
     ]);
+    if (myRender !== playRenderSeq) return;
     const favorited = (favIds.ids || []).some((x) => Number(x) === Number(mainVideoId));
 
     // 扁平化所有候选线路
@@ -243,6 +258,7 @@
     // 悬浮按钮是重复的，还会挡住画面。
 
     try { await loadScript('/hls.min.js'); } catch (e) {}
+    if (myRender !== playRenderSeq || !video.isConnected) return;
     setupPlayer(video, candidates, resume, id, v);
   }
 
@@ -296,7 +312,25 @@
       try { mediaSession.metadata = null; } catch (e) {}
       try { mediaSession.playbackState = 'none'; } catch (e) {}
     }
-    activePlayerCleanup = clearMediaSession;
+    /** 完整清理：作废回调、清定时器、销毁 HLS、暂停并清空/移除 video。
+     *  只靠 innerHTML 换页移除 video 不够，安卓上解码面会残留盖住新页面。 */
+    function cleanupPlayer() {
+      loadToken += 1;
+      try { disarmGoodLine(); } catch (e) {}
+      for (const t of [slowTipTimer, startFailTimer]) if (t) clearTimeout(t);
+      try { if (npTimer) clearTimeout(npTimer); } catch (e) {}
+      destroyHls();
+      try { video.pause(); } catch (e) {}
+      video.onerror = null;
+      video.removeAttribute('src');
+      try { video.load(); } catch (e) {}
+      if (video.parentElement) video.parentElement.classList.remove('fs-fixed');
+      video.remove();
+      clearMediaSession();
+      try { window.removeEventListener('hashchange', onPlayerHashChange); } catch (e) {}
+      if (activePlayerCleanup === cleanupPlayer) activePlayerCleanup = null;
+    }
+    activePlayerCleanup = cleanupPlayer;
 
     function setMediaAction(name, handler) {
       if (!mediaSession) return;
@@ -440,8 +474,7 @@
         return;
       }
       if (/^#\/play\//.test(location.hash)) return;
-      clearMediaSession();
-      window.removeEventListener('hashchange', onPlayerHashChange);
+      cleanupPlayer();
     };
     window.addEventListener('hashchange', onPlayerHashChange);
 
