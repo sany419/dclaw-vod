@@ -44,6 +44,11 @@ services:
     #   - "105" # render 组
     #   - "44" # video 组
 
+    # 容器以非 root（uid 1000）运行：下面三个宿主机目录需对 uid 1000 可写，
+    # 否则启动会报权限错误。老部署升级先 chown -R 1000:1000 ./data ./downloads ./library，
+    # 或取消下一行注释改回你原来的 uid:gid。
+    # user: "1000:1000"
+
     volumes:
       # 所有数据（SQLite、海报缓存、密钥）都在这里，先建好目录再启动
       - ./data:/app/data

@@ -53,6 +53,12 @@ PORT=18888 node src/index.js
 | `ADMIN_USER` / `ADMIN_PASSWORD` | 首次启动创建的管理员；留空则随机生成并打印在日志 | `admin` / 空 |
 | `GATE_USER` / `GATE_PASS` | 整站访问口令（仅对非局域网来源生效），**暴露公网时强烈建议设置** | 空 = 不启用 |
 | `LIBRARY_DIR` 挂载 | 影视库根目录，改成你自己的媒体库路径 | `./library` |
+| `PLAY_SEG_CACHE_MB` | 播放分片内存缓存大小（MB），0 关闭 | `128` |
+| `PLAY_PREFETCH` | 下一分片预取，0 关闭 | 开 |
+| `PLAY_M3U8_CACHE_MS` | 播放列表短缓存（毫秒），0 关闭 | `10000` |
+| `POSTER_CACHE_MAX_MB` | 海报磁盘缓存上限（MB），超限删最旧，0 不限 | `2048` |
+| `RATE_LIMIT` | IP 限流（搜索/播放/登录防刷，局域网豁免），0 关闭 | 开 |
+| `FTS_DISABLE` | 关闭搜索全文索引（退回 LIKE） | 关 |
 
 ### 直播转码（可选）
 
