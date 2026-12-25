@@ -15,6 +15,19 @@ let done = false;
 export function enableFetchKeepAlive(log) {
   if (done || process.env.FETCH_KEEPALIVE === '0') return false;
   done = true;
+  // Node 22 的 undici 全局 dispatcher 是懒初始化的：第一次 fetch 之前拿不到。
+  // 拿不到就每 5 秒重试（最多 5 分钟），等业务第一次回源后自动装上。
+  if (!globalThis[Symbol.for('undici.globalDispatcher.1')]) {
+    let tries = 0;
+    const timer = setInterval(() => {
+      if (globalThis[Symbol.for('undici.globalDispatcher.1')] || ++tries > 60) {
+        clearInterval(timer);
+        if (tries <= 60) { done = false; enableFetchKeepAlive(log); }
+      }
+    }, 5000);
+    timer.unref();
+    return false;
+  }
   try {
     const sym = Symbol.for('undici.globalDispatcher.1');
     const current = globalThis[sym];
