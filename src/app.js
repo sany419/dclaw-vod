@@ -262,6 +262,7 @@ export async function buildApp() {
     if (!COMPRESSIBLE.test(ct)) return payload;
     const url = request.url.split('?')[0];
     if (/^\/(api\/play|api\/live|api\/img|api\/download|api\/proxy|uploads\/)/.test(url)) return payload;
+    if (request.method === 'HEAD') return payload; // HEAD 无响应体，不压缩（静态插件给的是空字符串流）
     const accept = String(request.headers['accept-encoding'] || '');
     const enc = accept.includes('br') ? 'br' : accept.includes('gzip') ? 'gzip' : null;
     if (!enc) return payload;
@@ -272,7 +273,8 @@ export async function buildApp() {
         const chunks = [];
         let bytes = 0;
         let overflow = false;
-        for await (const chunk of payload) {
+        for await (const rawChunk of payload) {
+          const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(String(rawChunk));
           bytes += chunk.length;
           if (bytes > 4 * 1024 * 1024) { overflow = true; chunks.push(chunk); break; }
           chunks.push(chunk);
