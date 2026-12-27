@@ -25,6 +25,10 @@ before(async () => {
       PORT: String(PORT),
       HOST: '127.0.0.1',
       DATA_DIR: dataDir,
+      // 下载/影视库默认是容器内 /app/downloads、/app/library，
+      // CI 等非 root 环境建不了 /app，必须指到临时目录
+      DOWNLOAD_DIR: path.join(dataDir, 'downloads'),
+      LIBRARY_DIR: path.join(dataDir, 'library'),
       WEB_DIST: path.join(root, 'web'),
       ADMIN_USER: 'admin',
       ADMIN_PASSWORD: 'test-password-123',
@@ -32,14 +36,27 @@ before(async () => {
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  // 收集子进程输出，启动失败时把 stderr 打出来，别只报超时
+  let childOut = '';
+  child.stdout.on('data', (d) => { childOut += d; });
+  child.stderr.on('data', (d) => { childOut += d; });
+  let childExit = null;
+  child.on('exit', (code, signal) => { childExit = { code, signal }; });
   // 等 health 就绪（最多 30 秒）
   const deadline = Date.now() + 30000;
   for (;;) {
+    if (childExit) {
+      throw new Error(
+        `服务子进程提前退出（code=${childExit.code} signal=${childExit.signal}），输出：\n${childOut}`,
+      );
+    }
     try {
       const r = await fetch(base + '/api/health');
       if (r.ok) break;
     } catch { /* 还没起来 */ }
-    if (Date.now() > deadline) throw new Error('服务启动超时');
+    if (Date.now() > deadline) {
+      throw new Error(`服务启动超时，子进程输出：\n${childOut}`);
+    }
     await new Promise((r) => setTimeout(r, 500));
   }
 });

@@ -82,9 +82,20 @@ for (const dir of [
   dirs.media,
   dirs.backup,
   dirs.cache,
-  dirs.downloads,
 ]) {
   fs.mkdirSync(dir, { recursive: true });
+}
+
+// 下载目录默认是容器内 /app/downloads；容器外（本地直跑/CI 非 root）
+// 可能建不了。下载功能不是启动必需，建目录失败只警告不崩，
+// 真要用下载时再报错；容器内挂载正常时不受影响。
+try {
+  fs.mkdirSync(dirs.downloads, { recursive: true });
+} catch (err) {
+  console.warn(
+    `[config] 下载目录 ${dirs.downloads} 创建失败（${err.code || err.message}），` +
+      '下载功能将不可用；如需使用请设置 DOWNLOAD_DIR 到可写目录',
+  );
 }
 
 /** 会话密钥：优先读环境变量，否则从 data/secret.key 读取，不存在则生成 */
